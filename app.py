@@ -48,7 +48,8 @@ ASSET_DIR = os.path.join(BASE_DIR, "assets")
 MAX_UPLOAD_MB = max(1, int(os.getenv("MAX_UPLOAD_MB", "50")))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 MAX_SOURCE_CHARS = 55_000
-MAX_REQUEST_BYTES = (MAX_UPLOAD_MB + 2) * 1024 * 1024
+MAX_FILES_PER_UPLOAD = 2
+MAX_REQUEST_BYTES = (MAX_UPLOAD_MB * MAX_FILES_PER_UPLOAD + 2) * 1024 * 1024
 IP_AI_GENERATION_LIMIT_PER_HOUR = int(os.getenv("IP_AI_GENERATION_LIMIT_PER_HOUR", "25"))
 DAILY_AI_GENERATION_LIMIT = int(os.getenv("DAILY_AI_GENERATION_LIMIT", "100"))
 AI_CONCURRENCY_LIMIT = max(1, int(os.getenv("AI_CONCURRENCY_LIMIT", "3")))
@@ -71,7 +72,7 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 GEMINI_FAST_MODEL = os.getenv("GEMINI_FAST_MODEL", "gemini-3.5-flash-lite").strip()
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
-APP_VERSION = "0.4.11"
+APP_VERSION = "0.4.12"
 PROMPT_VERSION = "1.3"
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -608,6 +609,7 @@ async def status() -> dict[str, Any]:
         "generation_timeout_seconds": AI_CALL_TIMEOUT_SECONDS,
         "max_upload_mb": MAX_UPLOAD_MB,
         "supported_file": ".pptx",
+        "max_files_per_upload": MAX_FILES_PER_UPLOAD,
         "max_ai_generations_per_day": DAILY_AI_GENERATION_LIMIT,
         "ip_ai_generations_per_hour": IP_AI_GENERATION_LIMIT_PER_HOUR,
         "ai_cache_enabled": AI_RESPONSE_CACHE_TTL_SECONDS > 0 and AI_RESPONSE_CACHE_MAX_ENTRIES > 0,
@@ -620,32 +622,45 @@ async def status() -> dict[str, Any]:
 
 
 @app.post("/api/generate-study-guide")
-async def generate_study_guide(request: Request, file: UploadFile = File(...)) -> dict[str, Any]:
+async def generate_study_guide(request: Request, files: list[UploadFile] = File(...)) -> dict[str, Any]:
     if not GEMINI_API_KEY:
         raise HTTPException(status_code=503, detail="AI generation is not connected yet. The StudentsGUIDE administrator must configure the API key on the hosting server.")
-    filename = file.filename or "lecture.pptx"
-    if not filename.lower().endswith(".pptx"):
-        raise HTTPException(status_code=400, detail="Please upload a PowerPoint .pptx file.")
-    data = await file.read()
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail=f"The file is larger than {MAX_UPLOAD_MB} MB. Please upload a smaller PowerPoint.")
-    if not data:
-        raise HTTPException(status_code=400, detail="The uploaded file is empty.")
+    if not files or len(files) > MAX_FILES_PER_UPLOAD:
+        raise HTTPException(status_code=400, detail=f"Please upload between 1 and {MAX_FILES_PER_UPLOAD} PowerPoint files.")
 
     extraction_started = time.perf_counter()
-    source_text, slide_count = await asyncio.to_thread(extract_pptx_text, data)
+    source_parts: list[str] = []
+    filenames: list[str] = []
+    total_slides = 0
+    total_bytes = 0
+    for file_index, file in enumerate(files, start=1):
+        filename = file.filename or f"lecture_{file_index}.pptx"
+        if not filename.lower().endswith(".pptx"):
+            raise HTTPException(status_code=400, detail=f"{filename} is not a PowerPoint .pptx file.")
+        data = await file.read()
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail=f"{filename} is larger than {MAX_UPLOAD_MB} MB. Each PowerPoint must be within the per-file limit.")
+        if not data:
+            raise HTTPException(status_code=400, detail=f"{filename} is empty.")
+        total_bytes += len(data)
+        text, slide_count = await asyncio.to_thread(extract_pptx_text, data)
+        filenames.append(filename)
+        total_slides += slide_count
+        source_parts.append(f"PRESENTATION {file_index}: {filename}\n{text}")
+        LOGGER.info("pptx_extracted filename=%s bytes=%s slides=%s source_chars=%s", filename, len(data), slide_count, len(text))
+
+    source_text = "\n\n".join(source_parts)
+    if len(source_text) > MAX_SOURCE_CHARS:
+        raise HTTPException(status_code=413, detail=f"The presentations contain {len(source_text):,} combined characters, exceeding the {MAX_SOURCE_CHARS:,}-character processing limit. No content was omitted. Please split the material into smaller uploads.")
     extraction_ms = (time.perf_counter() - extraction_started) * 1000
-    LOGGER.info(
-        "pptx_extracted filename=%s bytes=%s slides=%s source_chars=%s duration_ms=%.1f",
-        filename, len(data), slide_count, len(source_text), extraction_ms,
-    )
+    combined_filename = " + ".join(filenames)
+    LOGGER.info("pptx_batch_extracted files=%s bytes=%s slides=%s source_chars=%s duration_ms=%.1f", len(files), total_bytes, total_slides, len(source_text), extraction_ms)
     prompt = (
-        f"Create a source-faithful study guide. File: {filename}. Slide count: {slide_count}.\n"
-        "Preserve all examinable concepts, definitions, formulas, classifications and lecture examples. "
-        "Use concise teaching explanations and avoid repeating the same point.\n\n"
-        "LECTURE CONTENT BY SLIDE:\n" + source_text
+        f"Create one source-faithful combined study guide from these {len(files)} PowerPoint presentation(s): {combined_filename}. Total slide count: {total_slides}.\n"
+        "Treat both presentations as one course's study material, preserve which presentation each slide belongs to, and combine related topics without losing distinct examinable concepts. "
+        "Preserve all definitions, formulas, classifications and lecture examples. Use concise teaching explanations and avoid repeating the same point.\n\n"
+        "LECTURE CONTENT BY PRESENTATION AND SLIDE:\n" + source_text
     )
-    # Keep enough room for a complete guide, without the previous oversized 18k–32k token ceiling.
     guide_output_budget = min(15000, 9000 + (len(source_text) // 10000) * 1200)
     guide = await ask_ai(
         STUDY_GUIDE_INSTRUCTIONS,
@@ -657,11 +672,12 @@ async def generate_study_guide(request: Request, file: UploadFile = File(...)) -
     if not isinstance(guide.get("sections"), list) or not guide.get("sections"):
         raise HTTPException(status_code=502, detail="The AI response did not contain any study-guide topics. Please try generating again.")
     _store_ai_response_cache(_ai_cache_key(STUDY_GUIDE_INSTRUCTIONS, prompt, guide_output_budget, "study_guide"), guide)
-    guide["title"] = str(guide.get("title") or os.path.splitext(filename)[0])
-    guide["source_filename"] = filename
-    guide["slide_count"] = slide_count
+    guide["title"] = str(guide.get("title") or "Combined Study Guide")
+    guide["source_filename"] = combined_filename
+    guide["source_filenames"] = filenames
+    guide["slide_count"] = total_slides
     guide["source_text"] = source_text
-    guide["generation_type"] = "AI-generated from uploaded lecture"
+    guide["generation_type"] = "AI-generated from uploaded lectures"
     guide["prompt_version"] = PROMPT_VERSION
     return guide
 
