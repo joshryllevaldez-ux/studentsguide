@@ -812,7 +812,7 @@ body{background:radial-gradient(ellipse at 15% 0%,#122d67 0,transparent 35%),rad
               <div class="upload-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/><path d="M4 15.5v3A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-3"/></svg></div>
               <strong>Drag & drop up to 2 PowerPoint files here</strong>
               <p>or <span class="browse" id="browseLink">browse files</span></p>
-              <span class="small-pill">Up to 2 PowerPoints · 50 MB each</span>
+              <span class="small-pill">Up to 2 PowerPoints · 100 MB each</span>
             </div>
             <input id="pptInput" type="file" multiple accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation" hidden />
             <div id="fileList" aria-live="polite"></div>
@@ -1026,7 +1026,7 @@ body{background:radial-gradient(ellipse at 15% 0%,#122d67 0,transparent 35%),rad
       if(!incoming.length)return;
       for(const file of incoming){
         if(!file.name.toLowerCase().endsWith('.pptx')){toast(file.name+': please choose a PowerPoint .pptx file.');continue;}
-        if(file.size>50*1024*1024){toast(file.name+' is larger than 50 MB. Each file must be 50 MB or smaller.');continue;}
+        if(file.size>100*1024*1024){toast(file.name+' is larger than 100 MB. Each file must be 100 MB or smaller.');continue;}
         if(selectedFiles.some(existing=>existing.name===file.name&&existing.size===file.size))continue;
         if(selectedFiles.length>=2){toast('You can attach up to 2 PowerPoint files. Remove one to replace it.');break;}
         selectedFiles.push(file);
