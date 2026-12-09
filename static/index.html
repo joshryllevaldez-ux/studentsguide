@@ -812,10 +812,10 @@ body{background:radial-gradient(ellipse at 15% 0%,#122d67 0,transparent 35%),rad
               <div class="upload-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/><path d="M4 15.5v3A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-3"/></svg></div>
               <strong>Drag & drop your lecture slides here</strong>
               <p>or <span class="browse" id="browseLink">browse files</span></p>
-              <span class="small-pill">PowerPoint (.PPTX) · Max 50 MB</span>
+              <span class="small-pill">Up to 2 PowerPoints · 50 MB each</span>
             </div>
-            <input id="pptInput" type="file" accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation" hidden />
-            <div class="file-line hidden" id="fileLine"><div class="file-meta"><div class="ppt-icon">PPTX</div><div style="min-width:0"><div class="file-name" id="fileName">Lecture.pptx</div><div class="file-size" id="fileSize">0 MB</div></div></div><button class="remove-file" id="removeFile" aria-label="Remove file">×</button></div>
+            <input id="pptInput" type="file" multiple accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation" hidden />
+            <div id="fileList" aria-live="polite"></div>
             <button class="btn btn-primary full" id="generateBtn" disabled>Generate my Study Guide <span>✦</span></button>
             <div class="status-line" id="apiStatus"><span class="status-dot"></span><span>Checking AI connection…</span></div>
             <div class="api-notice hidden" id="apiNotice"></div>
@@ -919,7 +919,7 @@ body{background:radial-gradient(ellipse at 15% 0%,#122d67 0,transparent 35%),rad
 
   <script>
     const $ = (id) => document.getElementById(id);
-    let selectedFile = null;
+    let selectedFiles = [];
     let aiConfigured = false;
     let currentGuide = null;
     let currentQuiz = null;
@@ -1017,20 +1017,37 @@ body{background:radial-gradient(ellipse at 15% 0%,#122d67 0,transparent 35%),rad
         if(aiConfigured){$('apiNotice').classList.remove('hidden');}
       }catch(e){$('apiStatus').className='status-line error';$('apiStatus').innerHTML='<span class="status-dot"></span><span>Could not reach the app server</span>';}
     }
-    function setFile(file){
-      if(!file)return;
-      if(!file.name.toLowerCase().endsWith('.pptx')){toast('Please choose a PowerPoint .pptx file.');return;}
-      if(file.size>50*1024*1024){toast('This file is larger than 50 MB. Choose a smaller PowerPoint.');return;}
-      selectedFile=file;$('fileName').textContent=file.name;$('fileSize').textContent=formatSize(file.size);$('fileLine').classList.remove('hidden');$('generateBtn').disabled=false;
+    function renderSelectedFiles(){
+      $('fileList').innerHTML=selectedFiles.map((file,index)=>'<div class="file-line"><div class="file-meta"><div class="ppt-icon">PPTX</div><div style="min-width:0"><div class="file-name">'+escapeHtml(file.name)+'</div><div class="file-size">'+formatSize(file.size)+'</div></div></div><button class="remove-file" data-remove-file="'+index+'" aria-label="Remove '+escapeHtml(file.name)+'">×</button></div>').join('');
+      $('generateBtn').disabled=selectedFiles.length===0;
     }
-    $('pptInput').addEventListener('change',e=>setFile(e.target.files[0]));
+    function addFiles(fileList){
+      const incoming=Array.from(fileList||[]);
+      if(!incoming.length)return;
+      for(const file of incoming){
+        if(!file.name.toLowerCase().endsWith('.pptx')){toast(file.name+': please choose a PowerPoint .pptx file.');continue;}
+        if(file.size>50*1024*1024){toast(file.name+' is larger than 50 MB. Each file must be 50 MB or smaller.');continue;}
+        if(selectedFiles.some(existing=>existing.name===file.name&&existing.size===file.size))continue;
+        if(selectedFiles.length>=2){toast('You can attach up to 2 PowerPoint files. Remove one to replace it.');break;}
+        selectedFiles.push(file);
+      }
+      renderSelectedFiles();
+      $('pptInput').value='';
+      if(selectedFiles.length===2)toast('2 presentations attached. They will be combined into one study guide.');
+    }
+    $('pptInput').addEventListener('change',e=>addFiles(e.target.files));
+    $('fileList').addEventListener('click',e=>{
+      const button=e.target.closest('[data-remove-file]');
+      if(!button)return;
+      selectedFiles.splice(Number(button.dataset.removeFile),1);
+      renderSelectedFiles();
+    });
     $('browseLink').addEventListener('click',e=>{e.stopPropagation();$('pptInput').click();});
-    $('dropzone').addEventListener('click',e=>{if(e.target.id!=='browseLink')$('pptInput').click();});
+    $('dropzone').addEventListener('click',e=>{if(e.target.id!=='browseLink'&&!e.target.closest('.remove-file'))$('pptInput').click();});
     $('dropzone').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();$('pptInput').click();}});
-    $('removeFile').addEventListener('click',()=>{selectedFile=null;$('pptInput').value='';$('fileLine').classList.add('hidden');$('generateBtn').disabled=true;});
     ['dragenter','dragover'].forEach(type=>$('dropzone').addEventListener(type,e=>{e.preventDefault();$('dropzone').classList.add('dragover');}));
     ['dragleave','drop'].forEach(type=>$('dropzone').addEventListener(type,e=>{e.preventDefault();$('dropzone').classList.remove('dragover');}));
-    $('dropzone').addEventListener('drop',e=>setFile(e.dataTransfer.files[0]));
+    $('dropzone').addEventListener('drop',e=>addFiles(e.dataTransfer.files));
 
     function showLoading(title,message,step){
       $('loadingTitle').textContent=title;
@@ -1068,11 +1085,11 @@ body{background:radial-gradient(ellipse at 15% 0%,#122d67 0,transparent 35%),rad
 
     $('generateBtn').addEventListener('click',generateGuide);
     async function generateGuide(){
-      if(!selectedFile||generationInProgress)return;
+      if(!selectedFiles.length||generationInProgress)return;
       if(!aiConfigured){toast('AI is not connected yet. Add the server-side API key first. You can still explore the sample preview.');return;}
       generationInProgress=true;
       $('generateBtn').disabled=true;
-      const form=new FormData();form.append('file',selectedFile);
+      const form=new FormData();selectedFiles.forEach(file=>form.append('files',file));
       showLoading('Creating your study guide','Reading your PowerPoint and generating the guide. The moving line is an activity indicator, not a percentage. The timer shows actual elapsed time.','POWERPOINT + AI GENERATION');
       try{
         const response=await fetchWithTimeout('/api/generate-study-guide',{method:'POST',body:form},150000);
@@ -1089,7 +1106,7 @@ body{background:radial-gradient(ellipse at 15% 0%,#122d67 0,transparent 35%),rad
       }finally{
         hideLoading();
         generationInProgress=false;
-        $('generateBtn').disabled=!selectedFile;
+        $('generateBtn').disabled=selectedFiles.length===0;
       }
     }
     function loadSamplePreview(){
